@@ -117,6 +117,69 @@ await page.waitForFunction(() => window.__pdfPages, null, { timeout: 30000 }).ca
 check(await page.evaluate(() => window.__pdfPages > 0), 'PDF report generates');
 stepErrors('pdf');
 
+// Report details belong to the project: two projects (as if made by two people)
+// keep their own title and client, while inspector and company stay on this device.
+const page2 = await ctx.newPage();
+page2.on('pageerror', e => errors.push(e.message));
+page2.on('dialog', d => d.accept());
+await page2.addInitScript(() => {
+    localStorage.setItem('fp_project', 'Mine');
+    localStorage.setItem('fp_pdf_options', JSON.stringify({ inspector: 'Me', client: 'Old device-wide client' }));
+    window.__projectDocs = [
+        { name: 'Mine', report: { title: 'My report', client: 'My client' } },
+        { name: 'Theirs', report: { title: 'Their report', client: 'Their client', jobnum: 'T-9' } },
+    ];
+});
+await page2.goto(`${base}/index.html`, { waitUntil: 'load' });
+await page2.waitForFunction(() => window.app, null, { timeout: 30000 });
+await page2.waitForTimeout(800);
+const fields = () => page2.evaluate(() => {
+    window.app.openPDFOptions();
+    const v = id => document.getElementById('pdf-' + id).value;
+    const r = { title: v('title'), client: v('client'), jobnum: v('jobnum'), inspector: v('inspector') };
+    document.getElementById('modal-pdf-options').classList.add('hidden');
+    return r;
+});
+let f = await fields();
+check(f.title === 'My report' && f.client === 'My client' && f.jobnum === '' && f.inspector === 'Me', `own project shows its own details (${JSON.stringify(f)})`);
+await page2.evaluate(() => window.app.switchProject('Theirs'));
+f = await fields();
+check(f.title === 'Their report' && f.client === 'Their client' && f.jobnum === 'T-9' && f.inspector === 'Me', `other project shows its details, not mine (${JSON.stringify(f)})`);
+
+// Editing saves to that project only
+await page2.evaluate(() => {
+    window.app.openPDFOptions();
+    const el = document.getElementById('pdf-client'); el.value = 'Their new client';
+    el.dispatchEvent(new Event('input'));
+    document.getElementById('modal-pdf-options').classList.add('hidden');
+    window.app.switchProject('Mine');
+});
+await page2.waitForTimeout(900);
+const writes = await page2.evaluate(() => window.__docs.filter(d => d.path.endsWith('/projects')));
+check(writes.length === 1 && writes[0].id === 'Theirs' && writes[0].data.report.client === 'Their new client', `edit is saved to that project (${JSON.stringify(writes)})`);
+f = await fields();
+check(f.client === 'My client', 'my project keeps my client after editing theirs');
+check(!('client' in JSON.parse(await page2.evaluate(() => localStorage.getItem('fp_pdf_options')))), 'project details are no longer kept device-wide');
+
+// Creating a project with a taken name opens it instead of overwriting it
+await page2.evaluate(() => { document.getElementById('new-proj-name').value = 'theirs'; return window.app.createProject(); });
+check(await page2.evaluate(() => window.app && document.getElementById('header-project-name').innerText) === 'Theirs', 'taken name opens the existing project');
+check(await page2.evaluate(() => window.__docs.filter(d => d.path.endsWith('/projects')).length) === 1, 'taken name does not overwrite the project record');
+stepErrors('per-project report details');
+
+// A project missing from the shared list stays open (no silent switch into someone else's)
+const page3 = await ctx.newPage();
+page3.on('pageerror', e => errors.push(e.message));
+await page3.addInitScript(() => {
+    localStorage.setItem('fp_project', 'Offline-Made');
+    window.__projectDocs = [{ name: 'Someone-Else' }];
+});
+await page3.goto(`${base}/index.html`, { waitUntil: 'load' });
+await page3.waitForFunction(() => window.app, null, { timeout: 30000 });
+await page3.waitForTimeout(800);
+check(await page3.evaluate(() => document.getElementById('header-project-name').innerText) === 'Offline-Made', 'project not yet in the shared list stays open');
+stepErrors('shared project list');
+
 await browser.close();
 server.close();
 console.log(failures ? `\n${failures} check(s) failed` : '\nAll smoke checks passed');

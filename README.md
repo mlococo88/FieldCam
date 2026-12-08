@@ -34,6 +34,15 @@ libraries from cache. Captures made offline go to the in-app outbox
 (IndexedDB) and sync when the connection returns. Firestore keeps a local
 cache, so the log is still visible offline.
 
+## Shared projects
+
+Everyone using the app sees the same project list. A project's report
+details (title, type, client, job #) are saved with the project, so they are
+the same for everyone on it and never carry over to another project. Inspector
+name and company are about the person, so they stay on each device. Creating a
+project with a name that already exists opens that project instead of
+overwriting it.
+
 ## Deploying the rules
 
 Review `firestore.rules` and `storage.rules`, then paste them into the Firebase

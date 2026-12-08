@@ -41,7 +41,15 @@ service cloud.firestore {
         allow delete: if member();
         allow create, update: if member()
           && request.resource.data.name == name
-          && str(name, 200);
+          && str(name, 200)
+          // Report details shared by everyone on the project
+          && (!('report' in request.resource.data) || (
+               request.resource.data.report is map
+               && request.resource.data.report.keys().hasOnly(['title', 'type', 'client', 'jobnum'])
+               && optStr(request.resource.data.report, 'title', 300)
+               && optStr(request.resource.data.report, 'type', 300)
+               && optStr(request.resource.data.report, 'client', 300)
+               && optStr(request.resource.data.report, 'jobnum', 100)));
       }
 
       // Plan rename / category overrides

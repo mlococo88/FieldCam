@@ -6,7 +6,7 @@ const fixture = () => (W.__fixtureDocs || []).map(d => ({ id: d.id, data: () => 
 const snap = (docs) => ({ docs, empty: !docs.length, size: docs.length, forEach(f) { docs.forEach(f); }, docChanges: () => [] });
 const docsFor = (path = '') =>
     path.includes('images') ? fixture()
-    : path.includes('projects') ? [{ id: 'Project-Alpha', data: () => ({ name: 'Project-Alpha' }) }]
+    : path.includes('projects') ? (W.__projectDocs || [{ name: 'Project-Alpha' }]).map(d => ({ id: d.name, data: () => d }))
     : [];
 
 let authCb;

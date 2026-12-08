@@ -1337,6 +1337,7 @@
                         </label>
                     </div>
                     <div id="pdf-cover-fields" class="space-y-2">
+                        <p class="text-[11px] text-slate-500 leading-snug">Title, type, client and job # are saved with project <b id="pdf-project-hint"></b> and shared with everyone on it. Inspector and company stay on this device.</p>
                         <div class="grid grid-cols-2 gap-2">
                             <div>
                                 <label class="field-label">Report title</label>
@@ -1770,12 +1771,24 @@
             try { return { ...PDF_DEFAULTS, ...JSON.parse(localStorage.getItem(PDF_OPTIONS_KEY) || '{}') }; }
             catch(e) { return { ...PDF_DEFAULTS }; }
         };
+        // Report details that describe the project (title, type, client, job #) are
+        // saved on the project itself, so everyone on it sees the same ones and they
+        // never carry over to another project. Inspector and company describe the
+        // person, so they stay on this device.
+        const PROJECT_REPORT_FIELDS = ['title', 'type', 'client', 'jobnum'];
+        const projectReport = (p) => {
+            const saved = (state.projectInfo[p] && state.projectInfo[p].report) || {};
+            return Object.fromEntries(PROJECT_REPORT_FIELDS.map(f => [f, typeof saved[f] === 'string' ? saved[f] : '']));
+        };
+        const getReportOptions = () => ({ ...getPDFOptions(), ...projectReport(state.project) });
 
         // APP STATE
         const state = {
             db: null, storage: null, auth: null, user: null,
             project: localStorage.getItem('fp_project') || "Project-Alpha",
             projects: new Set(JSON.parse(localStorage.getItem('fp_projects') || '["Project-Alpha"]')),
+            projectInfo: {},          // project name -> its shared doc (report details)
+            remoteProjects: null,     // names in the shared list at the last update
             location: null, weather: { temp: '', desc: '' }, heading: null,
             filter: 'all', path: `artifacts/${appId}/public/data/files`,
             items: [], queue: [],
@@ -2602,14 +2615,23 @@
             listenToSharedProjects() {
                 const q = query(collection(state.db, `artifacts/${appId}/public/data/projects`), orderBy('name'));
                 onSnapshot(q, (snap) => {
-                    const newSet = new Set();
-                    snap.forEach(d => newSet.add(d.data().name));
+                    const newSet = new Set(), info = {};
+                    snap.forEach(d => { const data = d.data(); newSet.add(data.name); info[data.name] = data; });
+                    state.projectInfo = info;
+                    // Only a project that was in the shared list and has now left it was
+                    // deleted. One that never reached the list (made offline, or a files
+                    // folder with no list entry) stays open, instead of silently switching
+                    // to someone else's project where new photos would then be saved.
+                    const prev = state.remoteProjects;
+                    const deleted = !!prev && prev.has(state.project) && !newSet.has(state.project);
+                    state.remoteProjects = new Set(newSet);
+                    if (!deleted) newSet.add(state.project);
                     state.projects = newSet;
                     localStorage.setItem('fp_projects', JSON.stringify(Array.from(state.projects)));
-                    if (!state.projects.has(state.project) && state.projects.size > 0) {
+                    if (deleted && state.projects.size > 0) {
                         const next = Array.from(state.projects)[0];
                         this.switchProject(next);
-                        showToast(`Project deleted remotely. Switched to ${next}`);
+                        showToast(`Project deleted by another user. Switched to ${next}`);
                     }
                     this.updateProjectUI();
                 });
@@ -2848,10 +2870,18 @@
                 let n = nameOverride;
                 if (!n) n = $('new-proj-name').value.trim().replace(/[^a-zA-Z0-9-_]/g, '');
                 if(n) {
+                    // Names are shared by everyone using the app. Re-creating one that
+                    // exists would overwrite its record and mix two people's work.
+                    const taken = Array.from(state.projects).find(p => p.toLowerCase() === n.toLowerCase());
+                    if (taken && !nameOverride) {
+                        if (!confirm(`A project named "${taken}" already exists, possibly someone else's.\n\nOK opens it. Cancel lets you choose a different name.`)) return;
+                        $('new-proj-name').value = '';
+                        return this.switchProject(taken);
+                    }
                     state.projects.add(n);
                     localStorage.setItem('fp_projects', JSON.stringify(Array.from(state.projects)));
                     try {
-                        await setDoc(doc(state.db, `artifacts/${appId}/public/data/projects`, n), { name: n, createdAt: Date.now(), createdBy: state.user.uid });
+                        await setDoc(doc(state.db, `artifacts/${appId}/public/data/projects`, n), { name: n, createdAt: Date.now(), createdBy: state.user.uid }, { merge: true });
                     } catch(e) { console.warn("Could not sync project list to cloud", e); }
                     this.switchProject(n);
                     if(!nameOverride) $('new-proj-name').value = '';
@@ -5717,7 +5747,9 @@
 
             // ── PDF OPTIONS MODAL ────────────────────────────────────────────
             openPDFOptions() {
-                const o = getPDFOptions();
+                const o = getReportOptions();
+                this._pdfProject = state.project;
+                const hint = $('pdf-project-hint'); if (hint) hint.innerText = state.project;
                 const fields = ['title','type','inspector','company','client','jobnum'];
                 fields.forEach(f => { const el = document.getElementById('pdf-' + f); if(el) el.value = o[f] || ''; });
                 const checks = {
@@ -5742,6 +5774,10 @@
                 const o = getPDFOptions();
                 const fields = ['title','type','inspector','company','client','jobnum'];
                 fields.forEach(f => { const el = document.getElementById('pdf-' + f); if(el) o[f] = el.value.trim(); });
+                const proj = this._pdfProject || state.project;
+                const report = Object.fromEntries(PROJECT_REPORT_FIELDS.map(f => [f, o[f]]));
+                PROJECT_REPORT_FIELDS.forEach(f => delete o[f]);
+                this._saveProjectReport(proj, report);
                 const checks = {
                     'pdf-opt-cover': 'cover', 'pdf-opt-raw': 'rawPhotos', 'pdf-opt-gps': 'showGPS',
                     'pdf-opt-weather': 'showWeather', 'pdf-opt-heading': 'showHeading',
@@ -5757,6 +5793,19 @@
                     const el = document.getElementById(id); if(el) o[key] = el.checked;
                 });
                 localStorage.setItem(PDF_OPTIONS_KEY, JSON.stringify(o));
+            }
+
+            _saveProjectReport(proj, report) {
+                const before = projectReport(proj);
+                if (PROJECT_REPORT_FIELDS.every(f => before[f] === report[f])) return;
+                state.projectInfo[proj] = { ...(state.projectInfo[proj] || { name: proj }), report };
+                // Typing fires on every key; write once the typing pauses
+                clearTimeout(this._reportSaveTimer);
+                this._reportSaveTimer = setTimeout(() => {
+                    if (!state.db) return;
+                    setDoc(doc(state.db, `artifacts/${appId}/public/data/projects`, proj), { name: proj, report }, { merge: true })
+                        .catch(e => console.warn('Could not save report details to the project', e));
+                }, 600);
             }
 
             setPDFOption(key, value) {
@@ -5785,7 +5834,7 @@
 
             // ── PDF GENERATION ───────────────────────────────────────────────
             async genPDF() {
-                const o = getPDFOptions();
+                const o = getReportOptions();
                 const sortedItems = state.items
                     .filter(i => !state.excludedReportItems.has(i.id))
                     .sort((a,b) => o.sortOrder === 'desc' ? b.timestamp - a.timestamp : a.timestamp - b.timestamp);
